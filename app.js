@@ -139,6 +139,8 @@ const coverOf = m => {
   if (m.cover) { const u = URL.createObjectURL(m.cover); coverUrls.push(u); return u; }
   return m.coverUrl || '';
 };
+// Stati di lettura e colore dell'etichetta sulla copertina
+const STC = { 'Da leggere': '#5cc8ff', 'In lettura': '#8f86ff', 'In pausa': '#f0b45a', 'Completato': '#5fd08a', 'Wishlist': '#ff7ab6' };
 const VIEWS = ['lib', 'browse', 'set'];
 function go(v) {
   VIEWS.forEach(x => { $('#v-' + x).classList.toggle('hidden', x !== v); $('#t-' + x).classList.toggle('on', x === v); });
@@ -157,7 +159,8 @@ async function renderLib() {
     g.append(h('div', { class: 'card', onclick: () => openDetail(m.id) },
       h('div', { class: 'cov', style: `background-image:url(${coverOf(m)})` },
         unread ? h('span', { class: 'b b1' }, unread) : null,
-        dl ? h('span', { class: 'b b2' }, '⬇' + dl) : null),
+        dl ? h('span', { class: 'b b2' }, '⬇' + dl) : null,
+        h('span', { class: 'st', style: 'background:' + (STC[m.status] || '#8a8aa0') }, m.status || '')),
       h('div', { class: 't' }, m.title)));
   });
   $('#empty').hidden = ms.length > 0;
@@ -173,6 +176,7 @@ async function renderDetail() {
   $('#dcov').style.backgroundImage = `url(${coverOf(m)})`;
   $('#dtitle').textContent = m.title;
   $('#dstatus').value = m.status;
+  $('#dadd').hidden = !m.id.startsWith('local-');
   // "Riprendi" porta al primo capitolo non letto (con la sua pagina salvata)
   const next = cs.find(c => !c.read), tgt = next || cs[0];
   const rb = $('#resume');
@@ -227,37 +231,76 @@ async function doSearch() {
     if (!rs.length) return box.textContent = 'Nessun risultato in questa lingua.';
     box.replaceChildren(...rs.map(r => h('div', { class: 'res', onclick: () => addManga(r) },
       h('img', { src: r.cover, alt: '' }), h('div', {}, h('b', {}, r.title), h('small', {}, r.status)),
-      h('span', { class: 'add' }, 'Aggiungi'))));
+      h('span', { class: 'add' }, 'Aggiungi'),
+      h('span', { class: 'add', onclick: e => { e.stopPropagation(); addManga(r, 'Wishlist', false); } }, '♡'))));
   } catch (e) { box.textContent = 'Errore di rete: ' + e.message; }
 }
-async function addManga(r) {
+async function addManga(r, status = 'Da leggere', open = true) {
   const lang = $('#lang').value;
-  if (!await DB.get('manga', r.id)) {
+  const isNew = !await DB.get('manga', r.id);
+  if (isNew) {
     toast('Aggiungo…');
     try {
       const cs = await MD.chapters(r.id, lang);
       if (!cs.length) return toast('Nessun capitolo scaricabile in questa lingua');
       let cover = null; try { cover = await (await mdFetch(r.cover)).blob(); } catch { /* resta coverUrl */ }
-      await DB.put('manga', { id: r.id, title: r.title, cover, coverUrl: r.cover, status: 'In lettura', lang, lastRead: Date.now() });
+      await DB.put('manga', { id: r.id, title: r.title, cover, coverUrl: r.cover, status, lang, lastRead: Date.now() });
       for (const c of cs) await DB.put('chapters', { ...c, mangaId: r.id, read: false, page: 0, off: 0, dl: false });
     } catch (e) { return toast('Errore: ' + e.message); }
   }
-  go('lib'); openDetail(r.id);
+  if (open) { go('lib'); openDetail(r.id); } else toast(isNew ? 'Aggiunta alla Wishlist' : 'Già in libreria');
 }
-// Import di immagini locali (da Foto/File): diventano un capitolo già "scaricato".
-// iOS non permette di selezionare una cartella intera: si selezionano le immagini.
+// Import di immagini locali (da Foto/File). iOS non permette di scegliere una cartella intera:
+// si selezionano le immagini. Il foglio "Importa capitoli" resta aperto, così si importano
+// più capitoli nella stessa serie senza creare una scheda per ognuno.
+const nextNum = async mid => {
+  const cs = mid === 'new' ? [] : await DB.byIndex('chapters', 'byManga', mid);
+  return cs.length ? Math.floor(Math.max(...cs.map(numOf))) + 1 : 1;
+};
+async function openImport(mid) { await fillImport(mid); $('#ilog').textContent = ''; $('#v-imp').classList.remove('hidden'); }
+// Riempie l'elenco delle serie locali e propone il prossimo numero di capitolo
+async function fillImport(sel) {
+  const ms = (await DB.all('manga')).filter(m => m.id.startsWith('local-')).sort((a, b) => (b.lastRead || 0) - (a.lastRead || 0));
+  $('#isr').replaceChildren(h('option', { value: 'new' }, '＋ Nuova serie'), ...ms.map(m => h('option', { value: m.id }, m.title)));
+  $('#isr').value = ms.some(m => m.id === sel) ? sel : ms.length ? ms[0].id : 'new';
+  await syncImport();
+}
+async function syncImport() {
+  const mid = $('#isr').value;
+  $('#ititle').hidden = mid !== 'new';
+  $('#inum').value = await nextNum(mid);
+}
 async function importLocal(files) {
   files = [...files].filter(f => f.type.startsWith('image/'))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   if (!files.length) return toast('Nessuna immagine selezionata');
-  const title = (prompt('Titolo della serie?') || '').trim(); if (!title) return;
-  const num = prompt('Numero del capitolo?', '1') || '1';
-  const mid = 'local-' + title.toLowerCase().replace(/\W+/g, '-');
-  if (!await DB.get('manga', mid)) await DB.put('manga', { id: mid, title, cover: files[0], status: 'In lettura', lastRead: Date.now() });
-  const cid = 'loc-' + Date.now();
-  for (let i = 0; i < files.length; i++) await DB.put('pages', { key: cid + ':' + pad(i), chapterId: cid, n: i, blob: files[i] });
-  await DB.put('chapters', { id: cid, mangaId: mid, num, title: '', pages: files.length, read: false, page: 0, off: 0, dl: true, local: true });
-  toast('Importato'); go('lib'); openDetail(mid);
+  let mid = $('#isr').value;
+  if (mid === 'new') {
+    const t = $('#ititle').value.trim();
+    if (!t) return toast('Scrivi il titolo della nuova serie');
+    mid = 'local-' + t.toLowerCase().replace(/\W+/g, '-');
+    if (!await DB.get('manga', mid)) await DB.put('manga', { id: mid, title: t, cover: files[0], status: 'Da leggere', lastRead: Date.now() });
+  }
+  const pp = parseInt($('#ipp').value) || files.length;              // pagine per capitolo
+  const start = parseFloat($('#inum').value.replace(',', '.')) || 1; // primo numero di capitolo
+  const existing = await DB.byIndex('chapters', 'byManga', mid), done = [];
+  for (let k = 0; k * pp < files.length; k++) {
+    const num = String(start + k), part = files.slice(k * pp, (k + 1) * pp), dup = existing.find(c => c.num === num);
+    if (dup) {
+      if (!confirm(`Il cap. ${num} esiste già. Sostituirlo?`)) continue;
+      await DB.purge(dup.id); await DB.del('chapters', dup.id);
+    }
+    const cid = 'loc-' + Date.now() + '-' + k;
+    for (let i = 0; i < part.length; i++) await DB.put('pages', { key: cid + ':' + pad(i), chapterId: cid, n: i, blob: part[i] });
+    await DB.put('chapters', { id: cid, mangaId: mid, num, title: '', pages: part.length, read: false, page: 0, off: 0, dl: true, local: true });
+    done.push(`Cap. ${num} importato (${part.length} pagine)`);
+  }
+  if (!done.length) return;
+  const m = await DB.get('manga', mid); m.lastRead = Date.now(); await DB.put('manga', m);
+  const log = $('#ilog').textContent; $('#ipp').value = '';
+  await fillImport(mid); // aggiorna la serie selezionata e il numero successivo
+  $('#ilog').textContent = (log ? log + '\n' : '') + done.join('\n');
+  toast(done.length > 1 ? done.length + ' capitoli importati' : done[0]);
 }
 
 /* ---------- 7. IMPOSTAZIONI & BACKUP ---------- */
@@ -368,6 +411,7 @@ async function persist() {
   R.c.page = R.i; R.c.off = R.off || 0;
   if (R.i >= R.urls.length - 1) R.c.read = true;
   R.m.lastRead = Date.now();
+  if (R.m.status === 'Da leggere' || R.m.status === 'Wishlist') R.m.status = 'In lettura'; // primo avvio della lettura
   await DB.put('chapters', R.c); await DB.put('manga', R.m);
 }
 async function closeReader() {
@@ -389,7 +433,10 @@ async function stepCh(d) {
   $('#t-lib').onclick = () => go('lib'); $('#t-browse').onclick = () => go('browse'); $('#t-set').onclick = () => go('set');
   $('#q').oninput = renderLib;
   $('#go').onclick = doSearch; $('#bq').onkeydown = e => e.key === 'Enter' && doSearch();
-  $('#imp').onclick = () => $('#file').click();
+  $('#imp').onclick = () => openImport();
+  $('#dadd').onclick = () => openImport(cur);
+  $('#isr').onchange = syncImport; $('#ipick').onclick = () => $('#file').click();
+  $('#ix').onclick = () => { const mid = $('#isr').value; $('#v-imp').classList.add('hidden'); go('lib'); if (mid !== 'new') openDetail(mid); };
   $('#file').onchange = e => { importLocal(e.target.files); e.target.value = ''; };
   // Impostazioni e backup
   $('#cq').onchange = e => { CFG.quality = e.target.value; saveCfg(); };

@@ -40,6 +40,7 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
 .card .t{font-size:12.5px;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .b{position:absolute;top:5px;font-size:11px;font-weight:700;border-radius:6px;padding:1px 6px}
 .b1{left:5px;background:var(--acc);color:#0b0b0f}.b2{right:5px;background:#000a;color:var(--tx)}
+.st{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:10.5px;font-weight:700;padding:3px 2px;border-radius:0 0 7px 7px;color:#0b0b0f}
 /* ---- Dettaglio ---- */
 .head{display:flex;gap:14px;margin:12px 0}.head .cov{width:110px;flex:none}
 .head h2{margin:0 0 8px;font-size:20px}.head select{width:100%;margin-bottom:8px}
@@ -48,7 +49,7 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
 /* ---- Sfoglia ---- */
 .res{display:flex;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 .res img{width:48px;height:70px;object-fit:cover;border-radius:6px;background:var(--surf)}
-.res div{flex:1;min-width:0}.res small{display:block;color:var(--mut)}.res .add{color:var(--acc)}
+.res div{flex:1;min-width:0}.res small{display:block;color:var(--mut)}.res .add{color:var(--acc);padding:6px}
 /* ---- Impostazioni ---- */
 .set{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}.set select,.set input{width:100%}
 /* ---- Reader ---- */
@@ -85,7 +86,7 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
     <select id="lang"><option value="it">IT</option><option value="en">EN</option><option value="es">ES</option><option value="fr">FR</option><option value="pt-br">PT</option><option value="de">DE</option></select>
   </div>
   <div class="bar"><button class="p" id="go" style="flex:1">Cerca</button><button id="imp">Importa immagini</button></div>
-  <small class="mut">iOS non permette di scegliere una cartella: apri la cartella in File o Foto e seleziona tutte le immagini del capitolo (anche con "Seleziona tutto"). Vengono ordinate per nome.</small>
+  <small class="mut">iOS non permette di scegliere una cartella: apri la cartella in File o Foto e seleziona tutte le immagini del capitolo (anche con "Seleziona tutto"). Vengono ordinate per nome. Puoi aggiungere più capitoli alla stessa serie.</small>
   <input id="file" type="file" accept="image/*" multiple hidden>
   <div id="res"></div>
 </section>
@@ -113,10 +114,27 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
   <button id="back">‹ Libreria</button>
   <div class="head"><div class="cov" id="dcov"></div>
     <div><h2 id="dtitle"></h2>
-      <select id="dstatus"><option>In lettura</option><option>Completato</option><option>In pausa</option></select>
+      <select id="dstatus"><option>Da leggere</option><option>In lettura</option><option>In pausa</option><option>Completato</option><option>Wishlist</option></select>
       <button class="p" id="resume" style="width:100%"></button></div></div>
-  <div class="bar"><button id="dlall" style="flex:1">Scarica non scaricati</button><button id="rm">Elimina</button></div>
+  <div class="bar"><button id="dlall" style="flex:1">Scarica non scaricati</button><button id="dadd" hidden>+ Capitolo</button><button id="rm">Elimina</button></div>
   <div id="chs"></div>
+</section>
+
+<!-- IMPORTA CAPITOLI LOCALI -->
+<section id="v-imp" class="view over hidden">
+  <button id="ix">‹ Fine</button>
+  <h1>Importa capitoli</h1>
+  <div class="set">
+    <label for="isr">Serie</label><select id="isr"></select>
+    <input id="ititle" type="text" autocomplete="off" placeholder="Titolo della nuova serie">
+    <label for="inum">Numero del capitolo</label>
+    <input id="inum" type="text" inputmode="decimal" autocomplete="off" value="1">
+    <label for="ipp">Pagine per capitolo (facoltativo)</label>
+    <input id="ipp" type="number" inputmode="numeric" min="1" placeholder="vuoto = un solo capitolo">
+    <button class="p" id="ipick">Scegli immagini</button>
+  </div>
+  <small class="mut">Scegli le immagini di un capitolo: poi il numero sale da solo e puoi sceglierne altre per il capitolo successivo. Se selezioni più capitoli insieme, indica quante pagine ha ciascuno e verranno divisi in ordine di nome (Cap. 1, 2, 3…).</small>
+  <div id="ilog" class="mut" style="white-space:pre-line"></div>
 </section>
 
 <nav id="tabs"><button id="t-lib" class="on">Libreria</button><button id="t-browse">Sfoglia</button><button id="t-set">Impostazioni</button></nav>
