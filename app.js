@@ -1,12 +1,14 @@
 'use strict';
 /* =====================================================================
-   Manga PWA - app.js
-   Sezioni: 1 Utilità | 2 Database (IndexedDB) | 3 API MangaDex |
-            4 Libreria | 5 Dettaglio & download | 6 Sfoglia & import |
-            7 Reader | 8 Avvio
+   Manga PWA - app.js (v2)
+   Sezioni: 1 Utilità e impostazioni | 2 Database (IndexedDB) |
+            3 Rete e API MangaDex (proxy, qualità) | 4 Libreria |
+            5 Dettaglio & download | 6 Sfoglia & import |
+            7 Impostazioni & backup | 8 Reader (verticale / singola / RTL) |
+            9 Avvio
    ===================================================================== */
 
-/* ---------- 1. UTILITÀ ---------- */
+/* ---------- 1. UTILITÀ E IMPOSTAZIONI ---------- */
 const $ = s => document.querySelector(s);
 // Crea un elemento DOM: h('div', {class:'x', onclick:fn}, figli...)
 const h = (t, a = {}, ...c) => {
@@ -17,14 +19,20 @@ const h = (t, a = {}, ...c) => {
   return e;
 };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on');
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2400); };
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2600); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const numOf = c => parseFloat(c.num) || 0;
 const sortCh = a => a.sort((x, y) => numOf(x) - numOf(y));
 const pad = n => String(n).padStart(4, '0');
+const toDataURL = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
+
+// Impostazioni salvate in localStorage: quality = 'saver' | 'data', proxy = modello con {url}
+const CFG = Object.assign({ quality: 'saver', proxy: '' }, JSON.parse(localStorage.getItem('cfg') || '{}'));
+const saveCfg = () => localStorage.setItem('cfg', JSON.stringify(CFG));
 
 /* ---------- 2. DATABASE (IndexedDB) ----------
    manga:    {id,title,cover(Blob),coverUrl,status,lang,lastRead}
-   chapters: {id,mangaId,num,title,pages,read,page,dl,local}
+   chapters: {id,mangaId,num,title,pages,read,page,off,dl,local}
    pages:    {key:'capId:0001',chapterId,n,blob}  <- immagini offline */
 const DB = (() => {
   let db;
@@ -58,8 +66,29 @@ const DB = (() => {
   };
 })();
 
-/* ---------- 3. API MANGADEX ---------- */
+/* ---------- 3. RETE E API MANGADEX ---------- */
 const API = 'https://api.mangadex.org';
+let viaProxyOnly = false; // diventa true quando la richiesta diretta fallisce e il proxy funziona
+const proxied = u => CFG.proxy.replace('{url}', encodeURIComponent(u));
+// fetch con 3 tentativi. Prima prova diretta; se fallisce (CORS/rete) e c'è un proxy, riprova tramite proxy.
+async function mdFetch(url) {
+  let err;
+  for (let t = 0; t < 3; t++) {
+    const targets = !CFG.proxy ? [url] : viaProxyOnly ? [proxied(url)] : [url, proxied(url)];
+    for (const u of targets) {
+      try {
+        const r = await fetch(u);
+        if (r.status === 429) { err = new Error('troppe richieste, riprovo'); await sleep(1200 * (t + 1)); continue; }
+        if (r.ok) { if (u !== url) viaProxyOnly = true; return r; }
+        err = new Error('HTTP ' + r.status);
+      } catch (e) { err = e; }
+    }
+    await sleep(400 * (t + 1));
+  }
+  throw new Error(err.message + (CFG.proxy ? '' : ' (se è un blocco CORS imposta un proxy in Impostazioni)'));
+}
+const jget = async u => { const j = await (await mdFetch(String(u))).json(); if (j.result === 'error') throw new Error('risposta API non valida'); return j; };
+
 const MD = {
   async search(q, lang) {
     const u = new URL(API + '/manga');
@@ -68,8 +97,7 @@ const MD = {
     u.searchParams.append('includes[]', 'cover_art');
     u.searchParams.append('availableTranslatedLanguage[]', lang);
     ['safe', 'suggestive'].forEach(r => u.searchParams.append('contentRating[]', r));
-    const j = await (await fetch(u)).json();
-    if (j.result === 'error') throw new Error('API');
+    const j = await jget(u);
     return j.data.map(d => {
       const f = d.relationships.find(r => r.type === 'cover_art')?.attributes?.fileName;
       return { id: d.id, status: d.attributes.status,
@@ -86,8 +114,7 @@ const MD = {
       u.searchParams.set('order[chapter]', 'asc');
       u.searchParams.append('translatedLanguage[]', lang);
       ['safe', 'suggestive', 'erotica'].forEach(r => u.searchParams.append('contentRating[]', r));
-      const j = await (await fetch(u)).json();
-      if (j.result === 'error') throw new Error('API');
+      const j = await jget(u);
       for (const d of j.data) {
         const a = d.attributes, k = a.chapter || d.id;
         if (!a.pages || a.externalUrl || seen.has(k)) continue;
@@ -97,11 +124,12 @@ const MD = {
     }
     return out;
   },
-  // URL delle pagine. dataSaver = qualità ridotta (meno spazio); usa c.data per l'originale
-  async pages(id) {
-    const j = await (await fetch(`${API}/at-home/server/${id}`)).json();
-    if (!j.chapter) throw new Error('capitolo non disponibile');
-    return j.chapter.dataSaver.map(f => `${j.baseUrl}/data-saver/${j.chapter.hash}/${f}`);
+  // URL delle pagine. quality: 'saver' (ridotta, data-saver) oppure 'data' (originale)
+  async pages(id, quality = CFG.quality) {
+    const j = await jget(`${API}/at-home/server/${id}`), c = j.chapter;
+    if (!c) throw new Error('capitolo non disponibile');
+    const orig = quality === 'data';
+    return (orig ? c.data : c.dataSaver).map(f => `${j.baseUrl}/${orig ? 'data' : 'data-saver'}/${c.hash}/${f}`);
   },
 };
 
@@ -111,10 +139,12 @@ const coverOf = m => {
   if (m.cover) { const u = URL.createObjectURL(m.cover); coverUrls.push(u); return u; }
   return m.coverUrl || '';
 };
+const VIEWS = ['lib', 'browse', 'set'];
 function go(v) {
-  ['lib', 'browse'].forEach(x => { $('#v-' + x).classList.toggle('hidden', x !== v); $('#t-' + x).classList.toggle('on', x === v); });
+  VIEWS.forEach(x => { $('#v-' + x).classList.toggle('hidden', x !== v); $('#t-' + x).classList.toggle('on', x === v); });
   $('#v-detail').classList.add('hidden');
   if (v === 'lib') renderLib();
+  if (v === 'set') renderSet();
 }
 async function renderLib() {
   coverUrls.splice(0).forEach(URL.revokeObjectURL);
@@ -151,19 +181,19 @@ async function renderDetail() {
   $('#chs').replaceChildren(...cs.map(c => h('div', { class: 'row' + (c.read ? ' rd' : '') },
     h('div', { class: 'ri', onclick: () => openReader(cur, c.id) }, h('b', {}, 'Cap. ' + c.num), c.title ? ' ' + c.title : '',
       c.page && !c.read ? ` · p.${c.page + 1}` : ''),
-    h('button', { onclick: async () => { c.read = !c.read; c.page = 0; await DB.put('chapters', c); renderDetail(); } }, c.read ? '✓' : '○'),
+    h('button', { onclick: async () => { c.read = !c.read; c.page = 0; c.off = 0; await DB.put('chapters', c); renderDetail(); } }, c.read ? '✓' : '○'),
     c.local ? h('span', { class: 'mut' }, 'Locale')
       : h('button', { id: 'd' + c.id, onclick: () => c.dl ? rmDl(c) : dlChapter(c) }, c.dl ? 'Scaricato' : '⬇'))));
 }
-// Scarica le pagine di un capitolo in IndexedDB (3 alla volta)
+// Scarica le pagine di un capitolo in IndexedDB (3 alla volta, con la qualità scelta)
 async function dlChapter(c, quiet) {
   const btn = document.getElementById('d' + c.id);
   try {
     const urls = await MD.pages(c.id); let n = 0;
     for (let i = 0; i < urls.length; i += 3)
       await Promise.all(urls.slice(i, i + 3).map(async (u, j) => {
-        const r = await fetch(u); if (!r.ok) throw new Error(r.status);
-        await DB.put('pages', { key: c.id + ':' + pad(i + j), chapterId: c.id, n: i + j, blob: await r.blob() });
+        const blob = await (await mdFetch(u)).blob();
+        await DB.put('pages', { key: c.id + ':' + pad(i + j), chapterId: c.id, n: i + j, blob });
         if (btn) btn.textContent = ++n + '/' + urls.length;
       }));
     c.dl = true; c.pages = urls.length; await DB.put('chapters', c);
@@ -207,14 +237,15 @@ async function addManga(r) {
     try {
       const cs = await MD.chapters(r.id, lang);
       if (!cs.length) return toast('Nessun capitolo scaricabile in questa lingua');
-      let cover = null; try { cover = await (await fetch(r.cover)).blob(); } catch { /* resta coverUrl */ }
+      let cover = null; try { cover = await (await mdFetch(r.cover)).blob(); } catch { /* resta coverUrl */ }
       await DB.put('manga', { id: r.id, title: r.title, cover, coverUrl: r.cover, status: 'In lettura', lang, lastRead: Date.now() });
-      for (const c of cs) await DB.put('chapters', { ...c, mangaId: r.id, read: false, page: 0, dl: false });
+      for (const c of cs) await DB.put('chapters', { ...c, mangaId: r.id, read: false, page: 0, off: 0, dl: false });
     } catch (e) { return toast('Errore: ' + e.message); }
   }
   go('lib'); openDetail(r.id);
 }
-// Import di immagini locali (da Foto/File): diventano un capitolo già "scaricato"
+// Import di immagini locali (da Foto/File): diventano un capitolo già "scaricato".
+// iOS non permette di selezionare una cartella intera: si selezionano le immagini.
 async function importLocal(files) {
   files = [...files].filter(f => f.type.startsWith('image/'))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -225,12 +256,58 @@ async function importLocal(files) {
   if (!await DB.get('manga', mid)) await DB.put('manga', { id: mid, title, cover: files[0], status: 'In lettura', lastRead: Date.now() });
   const cid = 'loc-' + Date.now();
   for (let i = 0; i < files.length; i++) await DB.put('pages', { key: cid + ':' + pad(i), chapterId: cid, n: i, blob: files[i] });
-  await DB.put('chapters', { id: cid, mangaId: mid, num, title: '', pages: files.length, read: false, page: 0, dl: true, local: true });
+  await DB.put('chapters', { id: cid, mangaId: mid, num, title: '', pages: files.length, read: false, page: 0, off: 0, dl: true, local: true });
   toast('Importato'); go('lib'); openDetail(mid);
 }
 
-/* ---------- 7. READER ---------- */
-const R = { mode: localStorage.getItem('mode') || 'v', urls: [], i: 0, lock: false }; // v = continuo, s = pagina singola
+/* ---------- 7. IMPOSTAZIONI & BACKUP ---------- */
+async function renderSet() {
+  $('#cq').value = CFG.quality; $('#px').value = CFG.proxy;
+  try { const e = await navigator.storage.estimate();
+    $('#usage').textContent = `Spazio usato: ${(e.usage / 1048576).toFixed(0)} MB su ${(e.quota / 1048576).toFixed(0)} MB disponibili`; } catch { $('#usage').textContent = ''; }
+}
+async function testConn() {
+  viaProxyOnly = false; toast('Provo la connessione…');
+  try { await (await mdFetch(API + '/ping')).text(); toast(viaProxyOnly ? 'MangaDex raggiungibile tramite proxy' : 'MangaDex raggiungibile (diretto)'); }
+  catch (e) { toast('Non raggiungibile: ' + e.message); }
+}
+// Esporta libreria, copertine e progresso (non le pagine scaricate né i capitoli locali)
+async function exportBackup() {
+  const [ms, cs] = await Promise.all([DB.all('manga'), DB.all('chapters')]);
+  const keep = cs.filter(c => !c.local), ids = new Set(keep.map(c => c.mangaId));
+  const manga = await Promise.all(ms.filter(m => ids.has(m.id)).map(async m => ({ ...m, cover: m.cover ? await toDataURL(m.cover) : null })));
+  const data = { app: 'manga-pwa', v: 1, date: new Date().toISOString(), cfg: CFG, manga, chapters: keep.map(c => ({ ...c, dl: false })) };
+  const f = new File([JSON.stringify(data)], `manga-backup-${data.date.slice(0, 10)}.json`, { type: 'application/json' });
+  // Su iPhone il foglio di condivisione permette di salvare in File / iCloud
+  if (navigator.canShare?.({ files: [f] })) {
+    try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = h('a', { href: URL.createObjectURL(f), download: f.name }); document.body.append(a); a.click(); a.remove();
+}
+// Ripristino: unisce il backup ai dati esistenti, mantenendo i download già presenti
+async function importBackup(file) {
+  try {
+    const d = JSON.parse(await file.text());
+    if (d.app !== 'manga-pwa' || !Array.isArray(d.manga)) throw new Error('file non valido');
+    if (!confirm(`Ripristinare ${d.manga.length} serie e ${d.chapters.length} capitoli? I dati esistenti vengono uniti.`)) return;
+    for (const m of d.manga) {
+      const old = await DB.get('manga', m.id);
+      m.cover = m.cover ? await (await fetch(m.cover)).blob() : old?.cover || null;
+      await DB.put('manga', { ...old, ...m });
+    }
+    for (const c of d.chapters) {
+      const old = await DB.get('chapters', c.id);
+      await DB.put('chapters', old ? { ...old, read: c.read, page: c.page, off: c.off || 0 } : c);
+    }
+    Object.assign(CFG, d.cfg || {}); saveCfg();
+    toast('Backup ripristinato'); go('lib');
+  } catch (e) { toast('Ripristino fallito: ' + e.message); }
+}
+
+/* ---------- 8. READER ----------
+   Modalità: 'v' continuo verticale | 's' pagina singola | 'r' pagina singola da destra a sinistra */
+const MODES = { v: 'Continuo', s: 'Singola', r: 'RTL' };
+const R = { mode: MODES[localStorage.getItem('mode')] ? localStorage.getItem('mode') : 'v', urls: [], i: 0, off: 0, lock: false };
 async function openReader(mid, cid) {
   const m = await DB.get('manga', mid), c = await DB.get('chapters', cid);
   Object.assign(R, { m, c, blobs: c.dl, list: sortCh(await DB.byIndex('chapters', 'byManga', mid)) });
@@ -238,44 +315,64 @@ async function openReader(mid, cid) {
     R.urls = c.dl ? (await DB.byIndex('pages', 'byChapter', cid)).sort((a, b) => a.n - b.n).map(p => URL.createObjectURL(p.blob))
       : await MD.pages(cid);
   } catch (e) { return toast('Capitolo non caricabile: ' + e.message); }
-  R.i = c.read ? 0 : Math.min(c.page || 0, R.urls.length - 1); // ripresa dall'ultima pagina
+  // Ripresa: pagina + posizione dentro la pagina (se il capitolo non è già finito)
+  R.i = c.read ? 0 : Math.min(c.page || 0, R.urls.length - 1);
+  R.off = c.read ? 0 : c.off || 0;
   $('#reader').classList.remove('hidden', 'hide');
   drawReader();
 }
-function drawReader() {
-  const s = $('#scroll'); s.replaceChildren(); s.className = R.mode;
+async function drawReader() {
+  const s = $('#scroll'); s.replaceChildren(); s.className = R.mode; s.onscroll = null;
   $('#rt').textContent = `Cap. ${R.c.num} · ${R.m.title}`;
-  $('#mode').textContent = R.mode === 'v' ? 'Continuo' : 'Singola';
-  $('#seek').max = R.urls.length - 1;
-  R.obs?.disconnect();
-  if (R.mode === 'v') {
-    R.lock = true; // ignora l'observer finché non abbiamo posizionato lo scroll
-    // la pagina "corrente" è quella che attraversa la linea al 40% dello schermo
-    R.obs = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && setPage(+e.target.dataset.i)),
-      { root: s, rootMargin: '-40% 0px -59% 0px' });
-    R.urls.forEach((u, i) => { const im = h('img', { src: u, 'data-i': i, loading: 'lazy', alt: '' }); s.append(im); R.obs.observe(im); });
-    requestAnimationFrame(() => { s.children[R.i]?.scrollIntoView(); setTimeout(() => R.lock = false, 600); });
-  } else s.append(h('img', { src: R.urls[R.i], alt: '' }));
+  $('#mode').textContent = MODES[R.mode];
+  const sk = $('#seek'); sk.max = R.urls.length - 1; sk.style.direction = R.mode === 'r' ? 'rtl' : 'ltr';
   ui();
+  if (R.mode === 'v') return drawVertical(s);
+  R.off = 0; s.append(h('img', { src: R.urls[R.i], alt: '' })); preload();
+}
+// Verticale: le pagine sopra quella da riprendere vengono caricate per prime, così le altezze
+// sono note e lo scroll cade esattamente dove avevi lasciato, anche nei capitoli lunghi.
+async function drawVertical(s) {
+  R.lock = true;
+  const ims = R.urls.map((u, i) => {
+    const im = h('img', { 'data-i': i, alt: '', loading: i <= R.i + 2 ? 'eager' : 'lazy' });
+    im.onload = () => im.style.minHeight = 0;
+    im.src = u; s.append(im); return im;
+  });
+  await Promise.race([Promise.all(ims.slice(0, R.i + 1).map(im => im.decode().catch(() => {}))), sleep(6000)]);
+  await new Promise(requestAnimationFrame);
+  const t = ims[R.i];
+  s.scrollTop = t.offsetTop + R.off * t.offsetHeight;
+  setTimeout(() => { R.lock = false; s.onscroll = () => { if (!R.lock) { cancelAnimationFrame(R.raf); R.raf = requestAnimationFrame(trackScroll); } }; }, 400);
+}
+// Calcola pagina corrente (quella sulla linea al 40% dello schermo) e frazione già scorsa
+function trackScroll() {
+  const s = $('#scroll'), ims = s.children, y = s.scrollTop + s.clientHeight * .4;
+  let lo = 0, hi = ims.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ims[mid].offsetTop <= y) lo = mid; else hi = mid - 1; }
+  const im = ims[lo];
+  R.i = lo; R.off = Math.max(0, Math.min(1, (s.scrollTop - im.offsetTop) / (im.offsetHeight || 1)));
+  ui(); save();
 }
 function ui() { $('#cnt').textContent = `${R.i + 1} / ${R.urls.length}`; $('#seek').value = R.i; }
-function setPage(i) { if (R.lock || i === R.i) return; R.i = i; ui(); save(); }
-// Pagina singola: salta a i
+const preload = () => { for (const k of [1, 2]) if (R.urls[R.i + k]) new Image().src = R.urls[R.i + k]; };
+// Pagina singola / RTL: vai alla pagina i
 function goPage(i) {
   if (i < 0 || i >= R.urls.length) return toast(i < 0 ? 'Inizio capitolo' : 'Fine capitolo');
-  R.i = i; $('#scroll img').src = R.urls[i]; ui(); save();
+  R.i = i; R.off = 0; $('#scroll img').src = R.urls[i]; ui(); preload(); save();
 }
-// Salvataggio automatico di pagina/capitolo letto (con piccolo ritardo)
+// Salvataggio automatico di pagina e posizione (con piccolo ritardo)
 function save() { clearTimeout(R.t); R.t = setTimeout(persist, 400); }
 async function persist() {
-  if (!R.c) return;
-  R.c.page = R.i; if (R.i >= R.urls.length - 1) R.c.read = true;
+  if (!R.c || $('#reader').classList.contains('hidden')) return;
+  R.c.page = R.i; R.c.off = R.off || 0;
+  if (R.i >= R.urls.length - 1) R.c.read = true;
   R.m.lastRead = Date.now();
   await DB.put('chapters', R.c); await DB.put('manga', R.m);
 }
 async function closeReader() {
   clearTimeout(R.t); await persist();
-  R.obs?.disconnect(); if (R.blobs) R.urls.forEach(URL.revokeObjectURL);
+  R.blobs && R.urls.forEach(URL.revokeObjectURL);
   $('#reader').classList.add('hidden'); $('#scroll').replaceChildren();
   renderLib(); if (!$('#v-detail').classList.contains('hidden')) renderDetail();
 }
@@ -285,30 +382,51 @@ async function stepCh(d) {
   const mid = R.m.id; await closeReader(); openReader(mid, n.id);
 }
 
-/* ---------- 8. AVVIO ---------- */
+/* ---------- 9. AVVIO ---------- */
 (async () => {
   await DB.open();
   navigator.storage?.persist?.(); // chiede a iOS di non svuotare i dati
-  $('#t-lib').onclick = () => go('lib'); $('#t-browse').onclick = () => go('browse');
+  $('#t-lib').onclick = () => go('lib'); $('#t-browse').onclick = () => go('browse'); $('#t-set').onclick = () => go('set');
   $('#q').oninput = renderLib;
   $('#go').onclick = doSearch; $('#bq').onkeydown = e => e.key === 'Enter' && doSearch();
   $('#imp').onclick = () => $('#file').click();
   $('#file').onchange = e => { importLocal(e.target.files); e.target.value = ''; };
+  // Impostazioni e backup
+  $('#cq').onchange = e => { CFG.quality = e.target.value; saveCfg(); };
+  $('#px').onchange = e => { CFG.proxy = e.target.value.trim(); viaProxyOnly = false; saveCfg(); };
+  $('#ptest').onclick = testConn; $('#bexp').onclick = exportBackup;
+  $('#bimp').onclick = () => $('#bfile').click();
+  $('#bfile').onchange = e => { e.target.files[0] && importBackup(e.target.files[0]); e.target.value = ''; };
+  // Dettaglio
   $('#back').onclick = () => { $('#v-detail').classList.add('hidden'); renderLib(); };
   $('#dstatus').onchange = async e => { const m = await DB.get('manga', cur); m.status = e.target.value; await DB.put('manga', m); };
   $('#dlall').onclick = dlAll; $('#rm').onclick = rmManga;
+  // Reader
   $('#rx').onclick = closeReader; $('#prev').onclick = () => stepCh(-1); $('#next').onclick = () => stepCh(1);
-  $('#mode').onclick = () => { R.mode = R.mode === 'v' ? 's' : 'v'; localStorage.setItem('mode', R.mode); drawReader(); };
+  $('#mode').onclick = () => { const k = Object.keys(MODES); R.mode = k[(k.indexOf(R.mode) + 1) % k.length];
+    localStorage.setItem('mode', R.mode); drawReader(); };
   $('#seek').oninput = e => { // slider pagine
     const i = +e.target.value;
-    if (R.mode === 's') return goPage(i);
-    R.i = i; ui(); $('#scroll').children[i]?.scrollIntoView(); save();
+    if (R.mode !== 'v') return goPage(i);
+    R.i = i; R.off = 0; ui(); $('#scroll').children[i]?.scrollIntoView(); save();
   };
-  // Tocco: al centro mostra/nasconde le barre; in pagina singola i lati cambiano pagina
+  // Tocco: al centro mostra/nasconde le barre; nelle modalità a pagina i lati cambiano pagina
+  // (in RTL il lato sinistro va avanti). Lo swipe orizzontale fa lo stesso.
+  const dir = () => R.mode === 'r' ? -1 : 1;
   $('#scroll').onclick = e => {
-    if (R.mode === 's') { const x = e.clientX / innerWidth; if (x < .3) return goPage(R.i - 1); if (x > .7) return goPage(R.i + 1); }
+    if (R.mode !== 'v') { const x = e.clientX / innerWidth; if (x < .3) return goPage(R.i - dir()); if (x > .7) return goPage(R.i + dir()); }
     $('#reader').classList.toggle('hide');
   };
+  let tx, ty;
+  $('#scroll').addEventListener('touchstart', e => { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
+  $('#scroll').addEventListener('touchend', e => {
+    if (R.mode === 'v') return;
+    const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty;
+    if (Math.abs(dx) > 60 && Math.abs(dy) < 50) goPage(R.i + (dx < 0 ? 1 : -1) * dir());
+  }, { passive: true });
+  // iOS può chiudere l'app senza preavviso: salva appena va in background
+  document.addEventListener('visibilitychange', () => document.hidden && persist());
+  addEventListener('pagehide', persist);
   renderLib();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 })();
