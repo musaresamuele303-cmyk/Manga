@@ -27,7 +27,7 @@ const pad = n => String(n).padStart(4, '0');
 const toDataURL = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
 
 // Impostazioni salvate in localStorage: quality = 'saver' | 'data', proxy = modello con {url}
-const CFG = Object.assign({ quality: 'saver', proxy: '' }, JSON.parse(localStorage.getItem('cfg') || '{}'));
+const CFG = Object.assign({ quality: 'saver', proxy: '', theme: 'notte', acc: '', bgo: 70, sort: 'recent' }, JSON.parse(localStorage.getItem('cfg') || '{}'));
 const saveCfg = () => localStorage.setItem('cfg', JSON.stringify(CFG));
 
 /* ---------- 2. DATABASE (IndexedDB) ----------
@@ -148,22 +148,44 @@ function go(v) {
   if (v === 'lib') renderLib();
   if (v === 'set') renderSet();
 }
+const byPos = (a, b) => (a.pos ?? 1e9) - (b.pos ?? 1e9) || a.title.localeCompare(b.title);
+const SORTS = { recent: (a, b) => (b.lastRead || 0) - (a.lastRead || 0), title: (a, b) => a.title.localeCompare(b.title), manual: byPos };
+let catFilter = '', reorder = false; // raccolta selezionata e modalità riordino
 async function renderLib() {
   coverUrls.splice(0).forEach(URL.revokeObjectURL);
   const [ms, chs] = await Promise.all([DB.all('manga'), DB.all('chapters')]);
   const q = $('#q').value.trim().toLowerCase(), g = $('#grid');
+  const cats = [...new Set(ms.map(m => m.cat).filter(Boolean))].sort();
+  if (catFilter && !cats.includes(catFilter)) catFilter = '';
+  $('#chips').hidden = !cats.length;
+  $('#chips').replaceChildren(...['', ...cats].map(c => h('button', { class: catFilter === c ? 'on' : '', onclick: () => { catFilter = c; renderLib(); } }, c || 'Tutti')));
+  const ro = reorder && CFG.sort === 'manual';
+  $('#sort').value = CFG.sort; $('#reord').textContent = ro ? 'Fatto' : 'Riordina'; $('#reord').className = ro ? 'p' : '';
+  const shown = ms.filter(m => m.title.toLowerCase().includes(q) && (!catFilter || m.cat === catFilter)).sort(SORTS[CFG.sort] || SORTS.recent);
   g.replaceChildren();
-  ms.filter(m => m.title.toLowerCase().includes(q)).sort((a, b) => (b.lastRead || 0) - (a.lastRead || 0)).forEach(m => {
+  shown.forEach(m => {
     const cs = chs.filter(c => c.mangaId === m.id);
     const unread = cs.filter(c => !c.read).length, dl = cs.filter(c => c.dl).length;
     g.append(h('div', { class: 'card', onclick: () => openDetail(m.id) },
       h('div', { class: 'cov', style: `background-image:url(${coverOf(m)})` },
         unread ? h('span', { class: 'b b1' }, unread) : null,
         dl ? h('span', { class: 'b b2' }, '⬇' + dl) : null,
+        ro ? h('div', { class: 'mvb' }, h('button', { onclick: e => { e.stopPropagation(); moveManga(m.id, -1, shown); } }, '◀'),
+          h('button', { onclick: e => { e.stopPropagation(); moveManga(m.id, 1, shown); } }, '▶')) : null,
         h('span', { class: 'st', style: 'background:' + (STC[m.status] || '#8a8aa0') }, m.status || '')),
       h('div', { class: 't' }, m.title)));
   });
   $('#empty').hidden = ms.length > 0;
+}
+// Sposta una serie di una posizione nell'ordine manuale (anche dentro una raccolta)
+async function moveManga(id, d, shown) {
+  const all = (await DB.all('manga')).sort(byPos); all.forEach((m, i) => m.pos = i);
+  const ids = shown.map(m => m.id), k = ids.indexOf(id), j = k + d;
+  if (j < 0 || j >= ids.length) return;
+  const a = all.find(m => m.id === ids[k]), b = all.find(m => m.id === ids[j]);
+  [a.pos, b.pos] = [b.pos, a.pos];
+  for (const m of all) await DB.put('manga', m);
+  renderLib();
 }
 
 /* ---------- 5. DETTAGLIO & DOWNLOAD ---------- */
@@ -177,6 +199,8 @@ async function renderDetail() {
   $('#dtitle').textContent = m.title;
   $('#dstatus').value = m.status;
   $('#dadd').hidden = !m.id.startsWith('local-');
+  $('#etitle').value = m.title; $('#ecat').value = m.cat || '';
+  $('#cats').replaceChildren(...[...new Set((await DB.all('manga')).map(x => x.cat).filter(Boolean))].map(c => h('option', { value: c })));
   // "Riprendi" porta al primo capitolo non letto (con la sua pagina salvata)
   const next = cs.find(c => !c.read), tgt = next || cs[0];
   const rb = $('#resume');
@@ -306,6 +330,7 @@ async function importLocal(files) {
 /* ---------- 7. IMPOSTAZIONI & BACKUP ---------- */
 async function renderSet() {
   $('#cq').value = CFG.quality; $('#px').value = CFG.proxy;
+  $('#cth').value = CFG.theme; $('#cacc').value = CFG.acc || THEMES[CFG.theme].acc; $('#bgo').value = CFG.bgo;
   try { const e = await navigator.storage.estimate();
     $('#usage').textContent = `Spazio usato: ${(e.usage / 1048576).toFixed(0)} MB su ${(e.quota / 1048576).toFixed(0)} MB disponibili`; } catch { $('#usage').textContent = ''; }
 }
@@ -319,7 +344,7 @@ async function exportBackup() {
   const [ms, cs] = await Promise.all([DB.all('manga'), DB.all('chapters')]);
   const keep = cs.filter(c => !c.local), ids = new Set(keep.map(c => c.mangaId));
   const manga = await Promise.all(ms.filter(m => ids.has(m.id)).map(async m => ({ ...m, cover: m.cover ? await toDataURL(m.cover) : null })));
-  const data = { app: 'manga-pwa', v: 1, date: new Date().toISOString(), cfg: CFG, manga, chapters: keep.map(c => ({ ...c, dl: false })) };
+  const data = { app: 'manga-pwa', v: 1, date: new Date().toISOString(), cfg: CFG, bg: localStorage.getItem('bgimg'), icon: localStorage.getItem('icon'), manga, chapters: keep.map(c => ({ ...c, dl: false })) };
   const f = new File([JSON.stringify(data)], `manga-backup-${data.date.slice(0, 10)}.json`, { type: 'application/json' });
   // Su iPhone il foglio di condivisione permette di salvare in File / iCloud
   if (navigator.canShare?.({ files: [f] })) {
@@ -343,9 +368,53 @@ async function importBackup(file) {
       await DB.put('chapters', old ? { ...old, read: c.read, page: c.page, off: c.off || 0 } : c);
     }
     Object.assign(CFG, d.cfg || {}); saveCfg();
+    try { d.bg && localStorage.setItem('bgimg', d.bg); d.icon && localStorage.setItem('icon', d.icon); } catch { /* spazio esaurito */ }
+    applyTheme(); applyIcon();
     toast('Backup ripristinato'); go('lib');
   } catch (e) { toast('Ripristino fallito: ' + e.message); }
 }
+
+/* ---------- 7b. PERSONALIZZAZIONE ---------- */
+// Ridimensiona un'immagine scelta dall'utente. o.square: ritaglio quadrato max×max (icone)
+function shrink(file, max, o = {}) {
+  return new Promise((res, rej) => {
+    const im = new Image(), u = URL.createObjectURL(file);
+    im.onerror = () => rej(new Error('immagine non leggibile'));
+    im.onload = () => {
+      URL.revokeObjectURL(u);
+      const c = document.createElement('canvas'), x = c.getContext('2d');
+      if (o.square) { const q = Math.min(im.width, im.height); c.width = c.height = max;
+        x.drawImage(im, (im.width - q) / 2, (im.height - q) / 2, q, q, 0, 0, max, max); }
+      else { const k = Math.min(1, max / Math.max(im.width, im.height)); c.width = im.width * k; c.height = im.height * k; x.drawImage(im, 0, 0, c.width, c.height); }
+      c.toBlob(b => b ? res(b) : rej(new Error('conversione fallita')), o.type || 'image/jpeg', o.q || .82);
+    };
+    im.src = u;
+  });
+}
+const THEMES = {
+  notte:      { bg: '#0b0b0f', surf: '#15151d', line: '#262633', acc: '#8f86ff' },
+  mezzanotte: { bg: '#070b14', surf: '#0f1624', line: '#1d2940', acc: '#5cc8ff' },
+  foresta:    { bg: '#08100d', surf: '#111b17', line: '#1f2e28', acc: '#5fd08a' },
+  viola:      { bg: '#0e0a14', surf: '#1a1424', line: '#2c2340', acc: '#c58bff' },
+  grafite:    { bg: '#111111', surf: '#1b1b1b', line: '#2c2c2c', acc: '#f0b45a' },
+  amoled:     { bg: '#000000', surf: '#0a0a0a', line: '#1c1c1c', acc: '#8f86ff' },
+};
+// Applica tema, accento e sfondo (l'immagine sta in localStorage, già ridimensionata)
+function applyTheme() {
+  const t = THEMES[CFG.theme] || THEMES.notte, st = document.documentElement.style;
+  st.setProperty('--bg', t.bg); st.setProperty('--surf', t.surf); st.setProperty('--line', t.line); st.setProperty('--acc', CFG.acc || t.acc);
+  const img = localStorage.getItem('bgimg'), n = parseInt(t.bg.slice(1), 16), ov = `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${CFG.bgo / 100})`;
+  img ? st.setProperty('--page', `linear-gradient(${ov},${ov}),url(${img}) center/cover no-repeat`) : st.removeProperty('--page');
+  document.querySelector('meta[name=theme-color]').content = t.bg;
+}
+const applyIcon = () => { document.querySelector('link[rel=apple-touch-icon]').href = localStorage.getItem('icon') || 'apple-touch-icon.png'; };
+async function pickImage(file, max, key, o) {
+  if (!file) return;
+  try { localStorage.setItem(key, await toDataURL(await shrink(file, max, o))); applyTheme(); applyIcon(); return true; }
+  catch (e) { toast('Impossibile usare l\'immagine: ' + e.message); }
+}
+// Modifica della serie aperta nel dettaglio (nome, raccolta, copertina)
+async function editMeta(fn) { const m = await DB.get('manga', cur); fn(m); await DB.put('manga', m); renderDetail(); }
 
 /* ---------- 8. READER ----------
    Modalità: 'v' continuo verticale | 's' pagina singola | 'r' pagina singola da destra a sinistra */
@@ -429,6 +498,7 @@ async function stepCh(d) {
 /* ---------- 9. AVVIO ---------- */
 (async () => {
   await DB.open();
+  applyTheme(); applyIcon();
   navigator.storage?.persist?.(); // chiede a iOS di non svuotare i dati
   $('#t-lib').onclick = () => go('lib'); $('#t-browse').onclick = () => go('browse'); $('#t-set').onclick = () => go('set');
   $('#q').oninput = renderLib;
@@ -444,6 +514,37 @@ async function stepCh(d) {
   $('#ptest').onclick = testConn; $('#bexp').onclick = exportBackup;
   $('#bimp').onclick = () => $('#bfile').click();
   $('#bfile').onchange = e => { e.target.files[0] && importBackup(e.target.files[0]); e.target.value = ''; };
+  // Aspetto
+  $('#cth').onchange = e => { CFG.theme = e.target.value; CFG.acc = ''; saveCfg(); applyTheme(); renderSet(); };
+  $('#cacc').oninput = e => { CFG.acc = e.target.value; saveCfg(); applyTheme(); };
+  $('#bgo').oninput = e => { CFG.bgo = +e.target.value; saveCfg(); applyTheme(); };
+  $('#bgp').onclick = () => $('#bgfile').click();
+  $('#bgfile').onchange = async e => { await pickImage(e.target.files[0], 1200, 'bgimg', { q: .7 }); e.target.value = ''; };
+  $('#bgr').onclick = () => { localStorage.removeItem('bgimg'); applyTheme(); };
+  $('#icp').onclick = () => $('#icfile').click();
+  $('#icfile').onchange = async e => {
+    if (await pickImage(e.target.files[0], 180, 'icon', { square: true, type: 'image/png' }))
+      toast(navigator.standalone ? 'Per cambiare l\'icona della Home apri l\'app da Safari e riaggiungila' : 'Icona pronta: ora aggiungi l\'app alla Home da Safari');
+    e.target.value = '';
+  };
+  $('#icr').onclick = () => { localStorage.removeItem('icon'); applyIcon(); };
+  // Libreria: ordinamento e riordino manuale
+  $('#sort').onchange = e => { CFG.sort = e.target.value; if (CFG.sort !== 'manual') reorder = false; saveCfg(); renderLib(); };
+  $('#reord').onclick = () => { if (CFG.sort !== 'manual') { CFG.sort = 'manual'; saveCfg(); reorder = true; } else reorder = !reorder; renderLib(); };
+  // Dettaglio: personalizza serie
+  $('#etitle').onchange = e => e.target.value.trim() ? editMeta(m => m.title = e.target.value.trim()) : renderDetail();
+  $('#ecat').onchange = e => editMeta(m => { const v = e.target.value.trim(); v ? m.cat = v : delete m.cat; });
+  $('#ecov').onclick = () => $('#covfile').click();
+  $('#covfile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try { const b = await shrink(f, 600); await editMeta(m => m.cover = b); toast('Copertina aggiornata'); } catch (x) { toast(x.message); }
+  };
+  $('#ecovr').onclick = async () => {
+    const m = await DB.get('manga', cur);
+    if (!m.coverUrl) return toast('Nessuna copertina originale da ripristinare');
+    try { m.cover = await (await mdFetch(m.coverUrl)).blob(); } catch { m.cover = null; } // senza rete usa l'indirizzo online
+    await DB.put('manga', m); renderDetail(); toast('Copertina originale ripristinata');
+  };
   // Dettaglio
   $('#back').onclick = () => { $('#v-detail').classList.add('hidden'); renderLib(); };
   $('#dstatus').onchange = async e => { const m = await DB.get('manga', cur); m.status = e.target.value; await DB.put('manga', m); };

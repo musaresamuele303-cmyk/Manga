@@ -2,7 +2,7 @@
    Le immagini dei manga NON passano da qui: stanno in IndexedDB.
    Strategia: risponde dalla cache e aggiorna in background (stale-while-revalidate).
    Cambia V a ogni rilascio per forzare l'aggiornamento dei file. */
-const V = 'manga-pwa-v3';
+const V = 'manga-pwa-v4';
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

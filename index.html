@@ -18,6 +18,7 @@
 :root{--bg:#0b0b0f;--surf:#15151d;--line:#262633;--tx:#ececf3;--mut:#8a8aa0;--acc:#8f86ff;--sb:env(safe-area-inset-bottom)}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+body{background:var(--page,var(--bg))}
 button,input,select{font:inherit;color:inherit}
 button{background:var(--surf);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
 button.p{background:var(--acc);border-color:var(--acc);color:#0b0b0f;font-weight:700}
@@ -27,7 +28,7 @@ input[type=range]{padding:0;border:0;background:none}
 .hidden,[hidden]{display:none!important}
 /* ---- Viste ---- */
 .view{position:fixed;inset:0 0 calc(56px + var(--sb)) 0;overflow:auto;padding:calc(env(safe-area-inset-top) + 10px) 14px 24px;-webkit-overflow-scrolling:touch}
-.view.over{bottom:0;background:var(--bg);z-index:5;padding-bottom:calc(24px + var(--sb))}
+.view.over{bottom:0;background:var(--page,var(--bg));z-index:5;padding-bottom:calc(24px + var(--sb))}
 h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
 .bar{display:flex;gap:8px;margin-bottom:14px}.bar input{flex:1}
 .mut{color:var(--mut)}small.mut{display:block;margin:-6px 0 12px}
@@ -50,6 +51,10 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
 .res{display:flex;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 .res img{width:48px;height:70px;object-fit:cover;border-radius:6px;background:var(--surf)}
 .res div{flex:1;min-width:0}.res small{display:block;color:var(--mut)}.res .add{color:var(--acc);padding:6px}
+.chips{display:flex;gap:8px;overflow-x:auto;margin:0 0 12px;padding-bottom:2px}.chips button{white-space:nowrap;padding:6px 14px;border-radius:20px}
+.chips button.on{background:var(--acc);border-color:var(--acc);color:#0b0b0f;font-weight:700}
+.mvb{position:absolute;left:0;right:0;bottom:24px;display:flex;justify-content:space-between;padding:0 4px}.mvb button{padding:6px 12px;background:#000c}
+summary{padding:6px 0}
 /* ---- Impostazioni ---- */
 .set{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}.set select,.set input{width:100%}
 /* ---- Reader ---- */
@@ -74,6 +79,8 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
 <section id="v-lib" class="view">
   <h1>Libreria</h1>
   <div class="bar"><input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Cerca nella libreria"></div>
+  <div class="bar"><select id="sort" style="flex:1"><option value="recent">Ordina: recenti</option><option value="title">Ordina: titolo A–Z</option><option value="manual">Ordina: manuale</option></select><button id="reord">Riordina</button></div>
+  <div id="chips" class="chips" hidden></div>
   <div id="grid"></div>
   <p id="empty" class="mut" hidden>La libreria è vuota. Vai su Sfoglia per aggiungere una serie.</p>
 </section>
@@ -94,6 +101,21 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
 <!-- 5. IMPOSTAZIONI & BACKUP -->
 <section id="v-set" class="view hidden">
   <h1>Impostazioni</h1>
+  <h3>Aspetto</h3>
+  <div class="set">
+    <label for="cth">Tema</label>
+    <select id="cth"><option value="notte">Notte</option><option value="mezzanotte">Mezzanotte (blu)</option><option value="foresta">Foresta (verde)</option><option value="viola">Viola</option><option value="grafite">Grafite</option><option value="amoled">AMOLED (nero)</option></select>
+    <label for="cacc">Colore di accento</label>
+    <input id="cacc" type="color" style="height:44px;padding:4px">
+    <label>Sfondo dell'app</label>
+    <div class="bar"><button id="bgp" style="flex:1">Scegli immagine</button><button id="bgr" style="flex:1">Rimuovi</button></div>
+    <label for="bgo">Scurimento dello sfondo</label>
+    <input id="bgo" type="range" min="0" max="95" value="70" style="accent-color:var(--acc)">
+    <label>Icona dell'app</label>
+    <div class="bar"><button id="icp" style="flex:1">Scegli immagine</button><button id="icr" style="flex:1">Ripristina</button></div>
+  </div>
+  <small class="mut">L'icona sulla Home viene fissata da iOS quando aggiungi l'app: scegli l'immagine da Safari, poi elimina la vecchia icona e usa Condividi → Aggiungi alla schermata Home.</small>
+  <input id="bgfile" type="file" accept="image/*" hidden><input id="icfile" type="file" accept="image/*" hidden>
   <h3>Download</h3>
   <div class="set"><label for="cq">Qualità delle pagine</label>
     <select id="cq"><option value="saver">Ridotta (meno spazio)</option><option value="data">Originale</option></select></div>
@@ -105,7 +127,7 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
   <h3>Backup</h3>
   <div class="bar"><button id="bexp" style="flex:1">Esporta backup</button><button id="bimp" style="flex:1">Ripristina</button></div>
   <input id="bfile" type="file" accept="application/json,.json" hidden>
-  <small class="mut">Il backup contiene libreria, copertine e progresso di lettura. Le pagine scaricate e i capitoli importati da Foto/File non sono inclusi: dopo il ripristino i capitoli si riscaricano dal dettaglio.</small>
+  <small class="mut">Il backup contiene libreria, nomi, raccolte, ordine, copertine personalizzate, progresso, tema, sfondo e icona. Per riavere i manga di un vecchio backup: Ripristina → scegli il file manga-backup-….json (da File o iCloud). Le pagine scaricate e i capitoli importati da Foto/File non sono inclusi: dopo il ripristino i capitoli si riscaricano dal dettaglio.</small>
   <p id="usage" class="mut"></p>
 </section>
 
@@ -116,6 +138,14 @@ h1{font-size:26px;margin:4px 0 12px}h3{margin:20px 0 8px}
     <div><h2 id="dtitle"></h2>
       <select id="dstatus"><option>Da leggere</option><option>In lettura</option><option>In pausa</option><option>Completato</option><option>Wishlist</option></select>
       <button class="p" id="resume" style="width:100%"></button></div></div>
+  <details id="edit"><summary class="mut">Personalizza serie</summary>
+    <div class="set">
+      <label for="etitle">Nome della serie</label><input id="etitle" type="text" autocomplete="off">
+      <label for="ecat">Raccolta</label><input id="ecat" type="text" list="cats" placeholder="es. Shonen, Da finire…" autocomplete="off"><datalist id="cats"></datalist>
+      <div class="bar"><button id="ecov" style="flex:1">Cambia copertina</button><button id="ecovr" style="flex:1">Ripristina</button></div>
+    </div>
+  </details>
+  <input id="covfile" type="file" accept="image/*" hidden>
   <div class="bar"><button id="dlall" style="flex:1">Scarica non scaricati</button><button id="dadd" hidden>+ Capitolo</button><button id="rm">Elimina</button></div>
   <div id="chs"></div>
 </section>
